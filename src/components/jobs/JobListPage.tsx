@@ -65,7 +65,7 @@ export function JobListPage({ folderId, uncategorized }: JobListPageProps) {
   });
 
   const { data: jobsForKeywords = [] } = useQuery({
-    queryKey: ["jobs", "keyword-source", folderId, uncategorized, excludeExpired, sort],
+    queryKey: ["jobs", folderId, uncategorized, [], excludeExpired, sort],
     queryFn: () => {
       const params = new URLSearchParams();
       if (folderId) params.set("folderId", folderId);
