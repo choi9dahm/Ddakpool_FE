@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { z } from "zod";
 import { AssetImage } from "@/components/ui/AssetImage";
 import { apiFetch, ApiError } from "@/lib/api-client";
 import { assets } from "@/lib/assets";
-import { keywordTexts, koThenEnCompare } from "@/lib/keywords";
-import type { JobPosting, Profile } from "@/lib/types";
+import { koThenEnCompare } from "@/lib/keywords";
+import { jobListResponseSchema, type JobCardSummary, type JobPosting, type Profile } from "@/lib/types";
 import { HeaderArea } from "../layout/HeaderArea";
 import { TabGNB } from "../layout/GNB";
 import { FilterBar } from "./FilterBar";
@@ -30,9 +31,9 @@ export function JobListPage({ folderId, uncategorized }: JobListPageProps) {
   const [selectedKeywords, setSelectedKeywords] = useState<string[]>([]);
   const [excludeExpired, setExcludeExpired] = useState(false);
   const [sort, setSort] = useState("saved_at_desc");
-  const [selectedJob, setSelectedJob] = useState<JobPosting | null>(null);
+  const [selectedJob, setSelectedJob] = useState<JobPosting | JobCardSummary | null>(null);
   const [parseLoading, setParseLoading] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<JobPosting | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<JobPosting | JobCardSummary | null>(null);
   const [parseFailJob, setParseFailJob] = useState<JobPosting | null>(null);
   const [imageBasedJob, setImageBasedJob] = useState<JobPosting | null>(null);
   const [duplicateUrl, setDuplicateUrl] = useState(false);
@@ -43,6 +44,8 @@ export function JobListPage({ folderId, uncategorized }: JobListPageProps) {
   const [toastOpen, setToastOpen] = useState(false);
   const [listResetKey, setListResetKey] = useState(0);
   const [urlResetKey, setUrlResetKey] = useState(0);
+  const [nextPageError, setNextPageError] = useState<string | null>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
 
   const { data: profile } = useQuery({
     queryKey: ["profile"],
@@ -50,41 +53,40 @@ export function JobListPage({ folderId, uncategorized }: JobListPageProps) {
   });
 
   const queryKey = ["jobs", folderId, uncategorized, selectedKeywords, excludeExpired, sort];
+  const listQuerySignature = JSON.stringify(queryKey);
 
-  const { data: jobs = [], isLoading } = useQuery({
+  const {
+    data,
+    isLoading,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery({
     queryKey,
-    queryFn: () => {
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam }) => {
       const params = new URLSearchParams();
       if (folderId) params.set("folderId", folderId);
       if (uncategorized) params.set("uncategorized", "true");
       if (excludeExpired) params.set("excludeExpired", "true");
       params.set("sort", sort);
+      params.set("limit", "20");
+      if (pageParam) params.set("cursor", pageParam);
       selectedKeywords.forEach((k) => params.append("keywords", k));
-      return apiFetch<JobPosting[]>(`/jobs?${params.toString()}`);
+      const response = await apiFetch<unknown>(`/jobs?${params.toString()}`);
+      return jobListResponseSchema.parse(response);
+    },
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+  });
+  const jobs = data?.pages.flatMap((page) => page.items) ?? [];
+
+  const { data: keywordOptions = [] } = useQuery({
+    queryKey: ["keywords"],
+    queryFn: async () => {
+      const values = await apiFetch<unknown>("/jobs/keywords");
+      return z.array(z.string()).parse(values).sort(koThenEnCompare);
     },
   });
-
-  const { data: jobsForKeywords = [] } = useQuery({
-    queryKey: ["jobs", "keyword-source", folderId, uncategorized, excludeExpired, sort],
-    queryFn: () => {
-      const params = new URLSearchParams();
-      if (folderId) params.set("folderId", folderId);
-      if (uncategorized) params.set("uncategorized", "true");
-      if (excludeExpired) params.set("excludeExpired", "true");
-      params.set("sort", sort);
-      return apiFetch<JobPosting[]>(`/jobs?${params.toString()}`);
-    },
-  });
-
-  const keywordOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const job of jobsForKeywords) {
-      for (const kw of keywordTexts(job.competency_keywords)) {
-        if (kw.trim()) set.add(kw);
-      }
-    }
-    return [...set].sort(koThenEnCompare);
-  }, [jobsForKeywords]);
 
   const resetListState = useCallback(() => {
     setSelectedKeywords([]);
@@ -186,9 +188,24 @@ export function JobListPage({ folderId, uncategorized }: JobListPageProps) {
 
   useEffect(() => {
     if (profile && !profile.onboarding_completed_at) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setShowOnboarding(true);
     }
   }, [profile]);
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel || !hasNextPage || isFetchingNextPage || nextPageError === listQuerySignature) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        void fetchNextPage().then((result) => {
+          if (result.isFetchNextPageError) setNextPageError(listQuerySignature);
+        });
+      }
+    }, { rootMargin: "400px" });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [fetchNextPage, hasNextPage, isFetchingNextPage, listQuerySignature, nextPageError]);
 
   const emptyMessage = uncategorized
     ? "미분류 공고가 없어요."
@@ -236,6 +253,30 @@ export function JobListPage({ folderId, uncategorized }: JobListPageProps) {
                 />
               ))}
             </div>
+
+            <div ref={sentinelRef} className="h-px" />
+            {isFetchingNextPage && (
+              <div className="flex justify-center py-6">
+                <Spinner className="size-6 text-dd-green" />
+              </div>
+            )}
+            {nextPageError === listQuerySignature && (
+              <div role="alert" className="fixed bottom-8 left-1/2 z-[100] flex -translate-x-1/2 items-center gap-3 rounded-full bg-dd-black px-5 py-3 text-sm text-white shadow-lg">
+                <span>목록을 더 불러오지 못했어요.</span>
+                <button
+                  type="button"
+                  className="font-semibold underline"
+                  onClick={() => {
+                    setNextPageError(null);
+                    void fetchNextPage().then((result) => {
+                      if (result.isFetchNextPageError) setNextPageError(listQuerySignature);
+                    });
+                  }}
+                >
+                  다시 시도
+                </button>
+              </div>
+            )}
 
             {jobs.length === 0 &&
               (showEmptyIllustration ? (
