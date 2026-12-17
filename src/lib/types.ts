@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export type KeywordSourceSection = "자격요건" | "우대사항" | "기타";
 export type KeywordSource = "llm" | "user";
 export type DeadlineStatus = "always_open" | "closed" | null;
@@ -46,6 +48,69 @@ export interface JobPosting {
   updated_at: string;
   job_posting_images?: JobImage[];
 }
+
+export type JobCardSummary = Omit<
+  JobPosting,
+  | "job_description"
+  | "qualifications"
+  | "preferences"
+  | "required_documents"
+  | "application_method"
+  | "raw_text"
+  | "memo"
+  | "job_posting_images"
+>;
+
+const jobCardSummarySchema = z.object({
+  id: z.string(),
+  user_id: z.string(),
+  source_url: z.string().nullable(),
+  platform: z.string(),
+  parsing_status: z.enum(["success", "partial", "fail"]),
+  parse_failure_reason: z.string().nullable(),
+  folder_id: z.string().nullable(),
+  company_name: z.string(),
+  job_title: z.string(),
+  recruitment_field: z.string(),
+  industry: z.string(),
+  deadline_raw: z.string(),
+  deadline_date: z.string().nullable(),
+  deadline_status: z.enum(["always_open", "closed"]).nullable(),
+  competency_keywords: z.array(z.object({
+    text: z.string(),
+    source_section: z.enum(["자격요건", "우대사항", "기타"]),
+    order: z.number(),
+    source: z.enum(["llm", "user"]),
+  })),
+  is_image_based: z.boolean().optional(),
+  saved_at: z.string(),
+  updated_at: z.string(),
+});
+
+export const jobPostingSchema = jobCardSummarySchema.extend({
+  job_description: z.string(),
+  qualifications: z.string(),
+  preferences: z.string(),
+  required_documents: z.string(),
+  application_method: z.string(),
+  raw_text: z.string(),
+  memo: z.string(),
+  job_posting_images: z.array(z.object({
+    id: z.string(),
+    storage_path: z.string(),
+    sort_order: z.number(),
+  })).optional(),
+});
+
+export const jobListResponseSchema = z.object({
+  items: z.array(jobCardSummarySchema),
+  nextCursor: z.string().nullable(),
+});
+
+export type JobListResponse = {
+  items: JobCardSummary[];
+  nextCursor: string | null;
+};
 
 export interface JobImage {
   id: string;

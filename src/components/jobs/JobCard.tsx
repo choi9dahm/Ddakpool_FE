@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getDdayLabel } from "@/lib/dday";
 import { FOLDER_SLOT_COLORS } from "@/lib/constants";
 import {
@@ -9,14 +9,14 @@ import {
 } from "@/lib/keywords";
 import { apiFetch } from "@/lib/api-client";
 import { assets } from "@/lib/assets";
-import type { Folder, JobPosting } from "@/lib/types";
+import { jobPostingSchema, type Folder, type JobCardSummary } from "@/lib/types";
 import { AssetImage } from "@/components/ui/AssetImage";
 import { captureEvent } from "@/lib/analytics";
 
 interface JobCardProps {
-  job: JobPosting;
-  onOpen: (job: JobPosting) => void;
-  onDelete: (job: JobPosting) => void;
+  job: JobCardSummary;
+  onOpen: (job: JobCardSummary) => void;
+  onDelete: (job: JobCardSummary) => void;
   selectedKeywords?: string[];
 }
 
@@ -28,12 +28,35 @@ export function JobCard({
 }: JobCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const queryClient = useQueryClient();
+  const prefetchDetail = useCallback(
+    () => queryClient.prefetchQuery({
+      queryKey: ["job", job.id],
+      queryFn: async () => jobPostingSchema.parse(await apiFetch<unknown>(`/jobs/${job.id}`)),
+      staleTime: Infinity,
+    }),
+    [job.id, queryClient]
+  );
   const dday = getDdayLabel(job.deadline_date, job.deadline_status);
 
   const { data: folders = [] } = useQuery({
     queryKey: ["folders"],
     queryFn: () => apiFetch<Folder[]>("/folders"),
   });
+
+  useEffect(() => {
+    const element = cardRef.current;
+    if (!element) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        void prefetchDetail();
+        observer.disconnect();
+      }
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [prefetchDetail]);
 
   const folder = folders.find((f) => f.id === job.folder_id);
   const folderColor = folder
@@ -64,8 +87,12 @@ export function JobCard({
 
   return (
     <div
+      ref={cardRef}
       className="font-pretendard relative flex h-[192px] w-[252px] cursor-pointer flex-col rounded-2xl border border-dd-gray-400 bg-white p-4 shadow-sm transition hover:shadow-md"
       onClick={handleOpen}
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") void prefetchDetail();
+      }}
     >
       <div ref={menuRef} className="flex shrink-0 items-start justify-between">
         <p className="line-clamp-1 pr-2 text-[10px] leading-none text-dd-gray-500">

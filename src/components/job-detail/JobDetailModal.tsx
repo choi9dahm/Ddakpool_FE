@@ -6,7 +6,7 @@ import { apiFetch, ApiError } from "@/lib/api-client";
 import { getDdayLabel } from "@/lib/dday";
 import { deriveDeadlineStatus } from "@/lib/deadlineStatus";
 import { layout } from "@/lib/design-tokens";
-import type { Folder, JobPosting, StructuredKeyword } from "@/lib/types";
+import { jobPostingSchema, type Folder, type JobCardSummary, type JobPosting, type StructuredKeyword } from "@/lib/types";
 import { InsightTab } from "./InsightTab";
 import { OriginalTab, type PendingImage } from "./OriginalTab";
 import { MemoTab } from "./MemoTab";
@@ -17,7 +17,7 @@ import { AssetImage } from "../ui/AssetImage";
 import { assets } from "@/lib/assets";
 
 interface JobDetailModalProps {
-  job: JobPosting;
+  job: JobPosting | JobCardSummary;
   onClose: () => void;
   onUpdated: (job: JobPosting) => void;
   onDeleted: () => void;
@@ -54,9 +54,20 @@ export function JobDetailModal({
   onDeleted,
   onSaved,
 }: JobDetailModalProps) {
+  const shellJob: JobPosting = "job_description" in job ? job : {
+    ...job,
+    job_description: "",
+    qualifications: "",
+    preferences: "",
+    required_documents: "",
+    application_method: "",
+    raw_text: "",
+    memo: "",
+    job_posting_images: [],
+  };
   const isDraft = !job.id;
   const [tab, setTab] = useState<Tab>("insight");
-  const [form, setForm] = useState<JobPosting>(() => withDerivedDeadline(job));
+  const [form, setForm] = useState<JobPosting>(() => withDerivedDeadline(shellJob));
   const [dirty, setDirty] = useState(false);
   const [showLeave, setShowLeave] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
@@ -66,7 +77,7 @@ export function JobDetailModal({
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [currentJob, setCurrentJob] = useState(job);
+  const [currentJob, setCurrentJob] = useState(shellJob);
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
   const [deletedImageIds, setDeletedImageIds] = useState<string[]>([]);
   const keywordApplyRef = useRef<(() => StructuredKeyword[] | null) | null>(null);
@@ -88,9 +99,24 @@ export function JobDetailModal({
     queryFn: () => apiFetch<Folder[]>("/folders"),
   });
 
+  const detailQuery = useQuery({
+    queryKey: ["job", job.id],
+    queryFn: async () => jobPostingSchema.parse(await apiFetch<unknown>(`/jobs/${job.id}`)),
+    enabled: !isDraft && !("job_description" in job),
+    staleTime: Infinity,
+  });
+
   useEffect(() => {
-    setForm(withDerivedDeadline(job));
-    setCurrentJob(job);
+    if (!detailQuery.data || dirty) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setForm(withDerivedDeadline(detailQuery.data));
+    setCurrentJob(detailQuery.data);
+  }, [detailQuery.data, dirty]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setForm(withDerivedDeadline(shellJob));
+    setCurrentJob(shellJob);
     setDirty(false);
     discardPending(pendingImages);
     setPendingImages([]);
@@ -359,25 +385,40 @@ export function JobDetailModal({
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {tab === "insight" && (
-              <InsightTab
-                form={form}
-                onChange={updateForm}
-                onRegisterKeywordApply={registerKeywordApply}
-              />
+            {detailQuery.isLoading ? (
+              <div className="flex flex-1 items-center justify-center text-sm text-dd-gray-500">
+                <span role="status">본문을 불러오는 중이에요.</span>
+              </div>
+            ) : detailQuery.isError ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-dd-gray-500">
+                <p>인터넷 연결을 확인하고 다시 시도해 주세요.</p>
+                <button type="button" className="font-semibold underline" onClick={() => void detailQuery.refetch()}>
+                  다시 시도
+                </button>
+              </div>
+            ) : (
+              <>
+                {tab === "insight" && (
+                  <InsightTab
+                    form={form}
+                    onChange={updateForm}
+                    onRegisterKeywordApply={registerKeywordApply}
+                  />
+                )}
+                {tab === "original" && (
+                  <OriginalTab
+                    job={currentJob}
+                    form={form}
+                    onChange={updateForm}
+                    pendingImages={pendingImages}
+                    deletedImageIds={deletedImageIds}
+                    onPendingChange={handlePendingChange}
+                    onGenerateSummary={handleGenerateSummary}
+                  />
+                )}
+                {tab === "memo" && <MemoTab form={form} onChange={updateForm} />}
+              </>
             )}
-            {tab === "original" && (
-              <OriginalTab
-                job={currentJob}
-                form={form}
-                onChange={updateForm}
-                pendingImages={pendingImages}
-                deletedImageIds={deletedImageIds}
-                onPendingChange={handlePendingChange}
-                onGenerateSummary={handleGenerateSummary}
-              />
-            )}
-            {tab === "memo" && <MemoTab form={form} onChange={updateForm} />}
           </div>
 
           <div className="flex shrink-0 flex-col gap-3 px-[21px] py-4 md:h-[66px] md:flex-row md:items-center md:justify-between md:gap-0 md:py-0">
@@ -427,6 +468,16 @@ export function JobDetailModal({
       >
         <p>수정한 내용을 저장하지 못했어요.</p>
         <p className="mt-1 text-sm text-dd-gray-500">{saveError}</p>
+      </Modal>
+
+      <Modal
+        open={detailQuery.error instanceof ApiError && detailQuery.error.status === 404}
+        title="안내"
+        onClose={onDeleted}
+        variant="error"
+        actions={<ModalButton variant="outline" onClick={onDeleted}>닫기</ModalButton>}
+      >
+        <p>공고가 삭제되어 상세보기를 닫습니다.</p>
       </Modal>
 
       {summaryLoading && (
