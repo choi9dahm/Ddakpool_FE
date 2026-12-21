@@ -40,5 +40,7 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
+.claude/
+
 # responsive 검증 스크린샷
 /docs/responsive-shots/
